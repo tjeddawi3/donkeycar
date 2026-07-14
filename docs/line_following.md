@@ -19,12 +19,31 @@ line/found      -> LineFollowThrottle  -> pilot/throttle
 ```
 
 - **`LineFollower`** (vision only): crops a bottom horizontal band of the
-  frame, thresholds it to a binary mask, finds the largest contour, and
-  reports its centroid as `line/x_norm` (-1 = far left, 0 = centered,
-  +1 = far right) plus `line/found` (bool). This is the only part later
-  missions need to replace — Stage 2 (lane following) swaps in a detector
-  that finds two lane edges instead of one line, but still emits the same
-  `line/x_norm` / `line/found` contract.
+  frame, thresholds it to a binary mask (by color or by brightness, see
+  below), finds the largest contour, and reports its centroid as
+  `line/x_norm` (-1 = far left, 0 = centered, +1 = far right) plus
+  `line/found` (bool). This is the only part later missions need to
+  replace — Stage 2 (lane following) swaps in a detector that finds two
+  lane edges instead of one line, but still emits the same `line/x_norm` /
+  `line/found` contract.
+
+  Two detection modes, `LINE_DETECT_MODE`:
+  - **`HSV_COLOR`** (default, used for this car's dashed yellow line):
+    thresholds hue/saturation/value against `LINE_HSV_LOWER`/`LINE_HSV_UPPER`.
+    Needed because yellow tape/paint often isn't reliably darker or lighter
+    than the floor — brightness alone can't separate them, but color can.
+  - **`GRAYSCALE`**: thresholds brightness against `LINE_THRESHOLD` /
+    `LINE_IS_DARK`. Keep this around for a plain dark- or light-colored line
+    with no distinct hue to key off.
+
+  **Dashed lines**: a single missed-detection frame doesn't immediately mean
+  the line is gone — it's usually just a gap between dashes. `LineFollower`
+  holds the last known `line/x_norm` (still reporting `line/found=True`) for
+  up to `LINE_DASH_HOLD_FRAMES` consecutive missed frames. Only once a gap
+  outlasts that window does it report `line/found=False`, at which point
+  `LineFollowThrottle`'s separate `LINE_LOST_FRAMES_STOP` counter starts
+  toward cutting throttle. Without this, steering would snap toward
+  "straight" (x_norm=0) at every dash gap instead of holding the last curve.
 - **`PSteeringController`** (control): `steering = clip(KP * x_norm, -1, 1)`.
   Generic on purpose — nothing about it is line-specific, so lane following
   and later missions reuse it unchanged.
@@ -77,12 +96,14 @@ No `--model` flag — there's no trained model in this mission, so the
 | Key | Meaning | Tuning notes |
 |---|---|---|
 | `LINE_FOLLOW_ROI_TOP` / `LINE_FOLLOW_ROI_BOTTOM` | Fraction of frame height (0=top, 1=bottom) defining the horizontal band scanned for the line | Keep it a strip near the bottom of the frame (close to the car) — too high up and turns get anticipated too early / the line can leave the frame width before the car reaches it |
-| `LINE_IS_DARK` | `True` = dark line on a light floor, `False` = light line on a dark floor | Set based on your actual track surface/tape combo |
-| `LINE_THRESHOLD` | 0-255 grayscale cutoff | Use the FPV stream (`USE_FPV = True`, then `http://<hostname>.local:8887`) to see the raw camera feed under actual track lighting and pick a value that cleanly separates line from floor. Re-tune if you test under different lighting |
+| `LINE_DETECT_MODE` | `"HSV_COLOR"` or `"GRAYSCALE"` | Use `HSV_COLOR` for the current yellow line; switch to `GRAYSCALE` only if testing on a plain dark/light line instead |
+| `LINE_HSV_LOWER` / `LINE_HSV_UPPER` | HSV bounds for the color mask (`HSV_COLOR` mode) | Use the FPV stream (`USE_FPV = True`, then `http://<hostname>.local:8887`) under actual track lighting; widen/narrow the hue range (first tuple value) if the mask is missing parts of the line or picking up background clutter. OpenCV hue range is 0-179 |
+| `LINE_IS_DARK` / `LINE_THRESHOLD` | Brightness cutoff (`GRAYSCALE` mode only) | Not used while `LINE_DETECT_MODE = "HSV_COLOR"` |
 | `LINE_MIN_CONTOUR_AREA` | Minimum pixel area to count as "line found" | Raise if noise/shadows are being picked up as false positives; lower if a thin/distant line is being missed |
+| `LINE_DASH_HOLD_FRAMES` | Frames to hold the last known line position across a gap between dashes | Raise if the car steers toward straight during dash gaps (line not being held long enough); lower if it's slow to react to a real loss of the line |
 | `LINE_STEERING_KP` | Proportional gain on the normalized offset | Start low (~1.0) and increase until the car tracks the line responsively without oscillating side to side |
 | `LINE_FOLLOW_THROTTLE` | Constant throttle while the line is visible | Keep well under `VESC_MAX_SPEED_PERCENT` (currently `.35`) until steering is proven stable |
-| `LINE_LOST_FRAMES_STOP` | Consecutive missed-detection frames before throttle is forced to 0 | Lower = stops sooner when the line is lost (safer); higher = tolerates brief gaps/glare in the line without stopping |
+| `LINE_LOST_FRAMES_STOP` | Consecutive *genuinely* missed frames (after the dash-hold window expires) before throttle is forced to 0 | Lower = stops sooner when the line is truly lost (safer); higher = tolerates a longer real gap without stopping |
 
 ## Iteration history
 

@@ -58,3 +58,38 @@ starting in `local_angle` mode per the safety procedure in
 via the FPV stream), does steering oscillate or lag (tune
 `LINE_STEERING_KP`), does it lose the line on curves (check
 `LINE_FOLLOW_ROI_TOP`/`BOTTOM` and `LINE_MIN_CONTOUR_AREA`).
+
+## Iteration 2 (2026-07-13)
+
+**Feedback:** Before the first physical test — the track's actual line is a
+**dashed yellow** line, not the generic solid dark/light line Iteration 1
+assumed.
+
+**Change:**
+- `parts/line_follower.py` — `LineFollower` now supports `LINE_DETECT_MODE =
+  "HSV_COLOR"` (new default), which thresholds on hue/saturation/value
+  (`LINE_HSV_LOWER`/`LINE_HSV_UPPER`) instead of grayscale brightness. The
+  old brightness-threshold path is kept as `LINE_DETECT_MODE = "GRAYSCALE"`
+  for future non-colored tracks. Also added dash-gap handling: it now holds
+  the last known `line/x_norm` (reporting `line/found=True`) for up to
+  `LINE_DASH_HOLD_FRAMES` consecutive missed-detection frames before
+  reporting a genuine loss.
+- `myconfig.py` — added `LINE_DETECT_MODE`, `LINE_HSV_LOWER`,
+  `LINE_HSV_UPPER`, `LINE_DASH_HOLD_FRAMES`; repurposed `LINE_IS_DARK`/
+  `LINE_THRESHOLD` as `GRAYSCALE`-mode-only.
+- `docs/line_following.md` — documented both detect modes and the dash-hold
+  behavior.
+
+**Why:** Grayscale intensity thresholding assumes the line differs from the
+floor mainly in *brightness*; yellow tape/paint on a light-colored floor
+isn't guaranteed to be reliably darker or lighter, so the color itself
+(hue) is a more robust discriminator than luminance. Separately, with the
+original single-frame logic every gap between dashes would have made
+`line/x_norm` snap to `0.0` and `line/found` go `False` for that frame —
+`PSteeringController` would steer toward straight on every gap (visible
+zig-zag at speed), and enough consecutive gap frames would trip
+`LINE_LOST_FRAMES_STOP` and cut throttle entirely on a *correctly*
+functioning dashed line. Holding the last known position across a bounded
+gap fixes the root cause (single-frame detection has no memory) rather than
+just loosening `LINE_MIN_CONTOUR_AREA` or `LINE_LOST_FRAMES_STOP`, which
+wouldn't have addressed the steering snap.

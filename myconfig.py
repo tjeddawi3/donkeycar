@@ -54,12 +54,16 @@ USE_FPV = False         # Set True to stream the camera to http://<hostname>.loc
 # procedure (Start button = cycle user/local_angle/local, A button = E-stop).
 LINE_FOLLOW_ROI_TOP = 0.6     # Scan only the bottom 40% of the frame (0.0=top, 1.0=bottom)
 LINE_FOLLOW_ROI_BOTTOM = 1.0
-LINE_IS_DARK = True           # True = dark line on light floor; False = light line on dark floor
-LINE_THRESHOLD = 80           # 0-255 fixed grayscale threshold; tune against real track lighting
+LINE_DETECT_MODE = "HSV_COLOR"  # "HSV_COLOR" for a colored line (e.g. dashed yellow); "GRAYSCALE" for dark/light-only lines
+LINE_HSV_LOWER = (18, 90, 90)   # Lower HSV bound for yellow (OpenCV hue range 0-179); tune against real track lighting
+LINE_HSV_UPPER = (35, 255, 255) # Upper HSV bound for yellow
+LINE_IS_DARK = True           # GRAYSCALE mode only: True = dark line on light floor; False = light line on dark floor
+LINE_THRESHOLD = 80           # GRAYSCALE mode only: 0-255 fixed brightness threshold
 LINE_MIN_CONTOUR_AREA = 200   # Below this pixel area, treat the line as "not found"
+LINE_DASH_HOLD_FRAMES = 8     # Dashed line: hold last known position this many frames across a gap (~0.4s at 20Hz) before declaring the line lost
 LINE_STEERING_KP = 1.5        # Proportional gain: steering = clip(KP * x_norm, -1, 1)
 LINE_FOLLOW_THROTTLE = 0.15   # Conservative constant throttle for Stage 1 (well under VESC_MAX_SPEED_PERCENT=.35)
-LINE_LOST_FRAMES_STOP = 5     # Consecutive missed detections before forcing throttle to 0
+LINE_LOST_FRAMES_STOP = 5     # Consecutive genuinely-missed frames (after the dash-hold window expires) before forcing throttle to 0
 
 
 
