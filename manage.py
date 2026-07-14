@@ -414,6 +414,20 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
 
         V.add(kl, inputs=inputs, outputs=outputs, run_condition='run_pilot')
 
+    elif model_type == 'line_follow':
+        # Stage 1 mission: classical-CV line following. No trained model
+        # needed, so this is reached with no --model passed. See
+        # mycar/docs/line_following.md for the full write-up.
+        from parts.line_follower import LineFollower, PSteeringController, \
+            LineFollowThrottle
+
+        V.add(LineFollower(cfg), inputs=['cam/image_array'],
+              outputs=['line/x_norm', 'line/found'], run_condition='run_pilot')
+        V.add(PSteeringController(cfg), inputs=['line/x_norm'],
+              outputs=['pilot/angle'], run_condition='run_pilot')
+        V.add(LineFollowThrottle(cfg), inputs=['line/found'],
+              outputs=['pilot/throttle'], run_condition='run_pilot')
+
     #
     # stop at a stop sign
     #
