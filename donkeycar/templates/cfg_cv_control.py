@@ -497,6 +497,11 @@ GYM_CONF = { "body_style" : "donkey", "body_rgb" : (128, 128, 128), "car_name" :
 GYM_CONF["racer_name"] = "Your Name"
 GYM_CONF["country"] = "Place"
 GYM_CONF["bio"] = "I race robots."
+# gym_donkeycar defaults to rendering the camera at 120x160, not IMAGE_H x IMAGE_W.
+# Force it to match the real camera's configured resolution so CAMERA_CROP_TOP,
+# SCAN_Y, TARGET_PIXEL etc. (tuned for IMAGE_W x IMAGE_H) apply the same way in
+# sim and on the physical car, instead of needing a second set of values for sim.
+GYM_CONF["cam_resolution"] = (IMAGE_H, IMAGE_W, IMAGE_DEPTH)
 
 SIM_HOST = "127.0.0.1"              # when racing on virtual-race-league use host "trainmydonkey.com"
 SIM_ARTIFICIAL_LATENCY = 0          # this is the millisecond latency in controls. Can use useful in emulating the delay when useing a remote server. values of 100 to 400 probably reasonable.
@@ -553,14 +558,31 @@ FPS_DEBUG_INTERVAL = 10    # the interval in seconds for printing the frequency 
 # computer vision template
 #
 # configure which part is used as the autopilot - change to use your own autopilot
+# - "LineFollower" (line_follow mode): steers to keep a yellow center line at TARGET_PIXEL.
+# - "LaneFollower" (lane_follow mode): same yellow-line control, PLUS white
+#   left/right lane-edge detection as a fallback for when the yellow line
+#   drops out (e.g. dashed-line gaps). See LaneFollower's docstring in
+#   donkeycar/parts/line_follower.py for exactly how/when it trusts yellow vs edges.
 CV_CONTROLLER_MODULE = "donkeycar.parts.line_follower"
 CV_CONTROLLER_CLASS = "LineFollower"
 CV_CONTROLLER_INPUTS = ['cam/image_array']
 CV_CONTROLLER_OUTPUTS = ['pilot/steering', 'pilot/throttle', 'cv/image_array']
 CV_CONTROLLER_CONDITION = "run_pilot"
 
+# crop off the top of every captured frame before it reaches the CV controller,
+# the web UI preview, and tub recording. The line/lane detectors below only ever
+# scan a thin horizontal slice (SCAN_Y/SCAN_HEIGHT) anyway, so the sky/background
+# above it is never used -- cropping it out cuts per-frame pixel count (less
+# capture/copy work on a Pi with no GPU) without losing any signal. This trims
+# height only; full IMAGE_W is preserved since it drives steering precision.
+# Set to 0 to disable. NOTE: SCAN_Y below is relative to the CROPPED frame, i.e.
+# SCAN_Y = (desired row in the raw IMAGE_H-tall frame) - CAMERA_CROP_TOP.
+CAMERA_CROP_TOP = 60  # IMAGE_H=240 -> effective frame is 320x180 after crop
+
 # LineFollower - line color and detection area
-SCAN_Y = 100          # num pixels from the top to start horiz scan
+SCAN_Y = 40           # num pixels from the top of the CROPPED frame to start horiz scan
+                      # (320x180 after CAMERA_CROP_TOP=60; equivalent to row 100 of the
+                      # original uncropped 320x240 frame)
 SCAN_HEIGHT = 20      # num pixels high to grab from horiz scan
 COLOR_THRESHOLD_LOW  = (0, 50, 50)    # HSV dark yellow (opencv HSV hue value is 0..179, saturation and value are both 0..255)
 COLOR_THRESHOLD_HIGH = (50, 255, 255) # HSV light yellow (opencv HSV hue value is 0..179, saturation and value are both 0..255)
@@ -582,6 +604,15 @@ CONFIDENCE_THRESHOLD = 0.0015   # The fraction of total sampled pixels that must
                                 # If you keep getting `No line detected` logs in the console then you
                                 # may want to lower the threshold.
 
+LOST_LINE_MAX_FRAMES = 3 * DRIVE_LOOP_HZ  # ~3 sec of continuous no-signal (line or, in
+                                           # lane_follow mode, both edges) before throttle
+                                           # is forced to 0 as a safety cutoff -- steering
+                                           # keeps its last commanded value. Brief dropouts
+                                           # (dashed-line gaps, momentary occlusion) never
+                                           # reach this and are unaffected. Set to None or 0
+                                           # to disable the cutoff and hold throttle
+                                           # indefinitely instead.
+
 # LineFollower - throttle step controller; increase throttle on straights, descrease on turns
 THROTTLE_MAX = 0.3    # maximum throttle value the controller will produce
 THROTTLE_MIN = 0.15   # minimum throttle value the controller will produce
@@ -599,6 +630,23 @@ PID_D_DELTA = 0.00005 # amount the inc/dec function will change the D value
 
 OVERLAY_IMAGE = True  # True to draw computer vision overlay on camera image in web ui
                       # NOTE: this does not affect what is saved to the data
+
+# LaneFollower (lane_follow mode only) - white lane-edge detection and fusion.
+# The yellow line detected above (COLOR_THRESHOLD_LOW/HIGH, CONFIDENCE_THRESHOLD)
+# remains PRIMARY; these settings only control the white-edge FALLBACK that
+# kicks in when the yellow line's confidence < CONFIDENCE_THRESHOLD.
+# To use lane_follow mode instead of line_follow, set:
+#   CV_CONTROLLER_CLASS = "LaneFollower"
+EDGE_COLOR_THRESHOLD_LOW  = (0, 0, 170)    # HSV low bound for white/light-gray lane edges
+EDGE_COLOR_THRESHOLD_HIGH = (179, 60, 255) # HSV high bound for white/light-gray lane edges
+EDGE_CONFIDENCE_THRESHOLD = 300  # min summed white-pixel score (per side) in the scan
+                                  # slice before a side is considered a detected edge.
+                                  # Raise if false edges are detected from glare/noise;
+                                  # lower if real edges are being missed.
+EDGE_LANE_WIDTH_PIXELS = 200  # expected left-to-right lane width in pixels at SCAN_Y;
+                              # used to estimate the lane midpoint when only ONE white
+                              # edge is visible. Set to None (or 0) to require BOTH
+                              # edges before the edge fallback is trusted.
 
 
 #

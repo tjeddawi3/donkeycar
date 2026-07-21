@@ -59,6 +59,16 @@ def drive(cfg, use_joystick=False, camera_type='single', meta=[]):
     add_camera(V, cfg, camera_type)
 
     #
+    # optionally crop off the top of the frame (sky/background above where
+    # the CV controller ever scans) to cut per-frame pixel count without
+    # losing anything the line/lane detection actually uses
+    #
+    if getattr(cfg, 'CAMERA_CROP_TOP', 0):
+        from donkeycar.parts.image import ImgCrop
+        V.add(ImgCrop(top=cfg.CAMERA_CROP_TOP),
+              inputs=['cam/image_array'], outputs=['cam/image_array'])
+
+    #
     # add the user input controller(s)
     # - this will add the web controller
     # - it will optionally add any configured 'joystick' controller
