@@ -1,18 +1,48 @@
+"""
+LineFollowStrategy -- classical-CV strategy for intermittent greenish-blue
+center tape.
+
+Pipeline: crop to a region of interest -> HSV color threshold -> clean up
+the mask -> find the tape's contour and its centroid -> steer
+proportionally to how far that centroid is from the target pixel, at a
+constant throttle. Degrades gracefully when the tape isn't found: holds
+the last steering/throttle briefly (dashed-tape gaps), then ramps
+throttle down, then stops if it's been missing too long. See
+center_line_follower.md for the full pipeline write-up and tuning guide.
+
+This is Stage 1's behavior, unchanged, refactored (Stage 2) out of the
+`CenterLineFollower` DonkeyCar Part into a plain strategy class consumed
+by the `CVPilot` dispatcher Part (donkeycar/parts/cv_pilot.py), so line
+following and lane following (donkeycar/parts/lane_follower.py) can sit
+behind one MODE toggle without either strategy needing to know the other
+exists. The vision/control building blocks this strategy is built from
+(ROI crop, HSV mask, contour centroid, the gap-hold state machine, the PD
+steering controller) live in donkeycar/parts/cv_lane_utils.py, shared with
+LaneFollowStrategy.
+"""
+
 import logging
-import time
-from enum import Enum
 
 import cv2
 import numpy as np
 
-from donkeycar.utils import clamp
+from donkeycar.parts.cv_lane_utils import (
+    LaneMode,
+    GapHoldStateMachine,
+    PDSteeringController,
+    crop_roi_pixels,
+    hsv_mask,
+    clean_mask,
+    find_largest_contour,
+    normalized_error,
+    build_trapezoid_mask,
+)
 
 logger = logging.getLogger(__name__)
 
-
 # ---------------------------------------------------------------------------
 # Tunable defaults. Every value here can be overridden by setting the same
-# CENTER_LINE_<NAME> constant in myconfig.py -- this Part reads
+# CENTER_LINE_<NAME> constant in myconfig.py -- this strategy reads
 # `cfg.CENTER_LINE_<NAME>` if present and falls back to the DEFAULT_<NAME>
 # value below otherwise, so it runs out of the box with zero config changes.
 # See donkeycar/templates/cfg_cv_control.py for the commented reference
@@ -46,50 +76,26 @@ DEFAULT_LOST_TIME_SEC = 2.0
 
 DEFAULT_OVERLAY_IMAGE = True
 
-
-class LaneMode(str, Enum):
-    """
-    Lane-select seam for the future lane-following stage (white boundary
-    tape, manually toggled from a web UI button). Not implemented yet --
-    LEFT/RIGHT currently behave identically to CENTER, see
-    CenterLineFollower._get_target_x().
-    """
-    LEFT = "left"
-    CENTER = "center"
-    RIGHT = "right"
+# Background/foliage rejection: optional trapezoidal ROI mask, shared with
+# LaneFollowStrategy (see lane_follower.md §2a). Off by default here to
+# preserve this already-validated pipeline's exact existing behavior.
+DEFAULT_ROI_TOP_HALF_WIDTH_FRAC = 0.35
+DEFAULT_ROI_BOTTOM_HALF_WIDTH_FRAC = 0.5
 
 
-class CenterLineFollower:
+class LineFollowStrategy:
     """
     Classical-CV line follower for intermittent greenish-blue center tape.
-
-    Pipeline: crop to a region of interest -> HSV color threshold -> clean
-    up the mask -> find the tape's contour and its centroid -> steer
-    proportionally to how far that centroid is from the target pixel, at a
-    constant throttle. Degrades gracefully when the tape isn't found: holds
-    the last steering/throttle briefly (dashed-tape gaps), then ramps
-    throttle down, then stops if it's been missing too long. See
-    center_line_follower.md for the full pipeline write-up and tuning guide.
-
-    Constructor takes (pid, cfg) so this is a drop-in replacement for
-    donkeycar.parts.line_follower.LineFollower in
-    donkeycar/templates/cv_control.py's add_cv_controller(): point
-    CV_CONTROLLER_MODULE / CV_CONTROLLER_CLASS at this module/class in
-    myconfig.py and nothing else needs to change. `pid` is accepted only
-    for constructor-signature compatibility -- this class implements its
-    own proportional(+derivative) control below instead.
+    Implements the CVPilot strategy interface: process(frame) -> (steering,
+    throttle, debug_img). See the module docstring above for the pipeline
+    summary.
     """
 
-    # Gap-tolerance state machine states (see _apply_gap_tolerance()).
-    TRACKING = "TRACKING"
-    HOLD = "HOLD"
-    DEGRADED = "DEGRADED"
-    STOPPED = "STOPPED"
-
-    def __init__(self, pid, cfg, lane_mode=LaneMode.CENTER):
-        self._pid = pid  # unused; kept only for add_cv_controller()'s fixed (pid, cfg) call signature
-
-        # --- Region of interest ---
+    def __init__(self, cfg):
+        # --- Region of interest --- kept pixel-based (not fraction-based
+        # like LaneFollowStrategy's ROI) so this already-tuned, working
+        # pipeline is untouched by the fraction-vs-pixel decision made for
+        # the new lane-following ROI.
         self.roi_y_top = getattr(cfg, 'CENTER_LINE_ROI_Y_TOP', DEFAULT_ROI_Y_TOP)
         self.roi_y_bottom = getattr(cfg, 'CENTER_LINE_ROI_Y_BOTTOM', DEFAULT_ROI_Y_BOTTOM)
 
@@ -106,87 +112,53 @@ class CenterLineFollower:
 
         # --- Control ---
         self.target_pixel = getattr(cfg, 'CENTER_LINE_TARGET_PIXEL', DEFAULT_TARGET_PIXEL)
-        self.steer_kp = getattr(cfg, 'CENTER_LINE_STEER_KP', DEFAULT_STEER_KP)
-        self.steer_kd = getattr(cfg, 'CENTER_LINE_STEER_KD', DEFAULT_STEER_KD)
-        self.error_smoothing_alpha = getattr(cfg, 'CENTER_LINE_ERROR_SMOOTHING_ALPHA', DEFAULT_ERROR_SMOOTHING_ALPHA)
+        steer_kp = getattr(cfg, 'CENTER_LINE_STEER_KP', DEFAULT_STEER_KP)
+        steer_kd = getattr(cfg, 'CENTER_LINE_STEER_KD', DEFAULT_STEER_KD)
+        error_smoothing_alpha = getattr(cfg, 'CENTER_LINE_ERROR_SMOOTHING_ALPHA', DEFAULT_ERROR_SMOOTHING_ALPHA)
+        self._pd = PDSteeringController(steer_kp, steer_kd, error_smoothing_alpha)
 
         # --- Throttle ---
         self.throttle_constant = getattr(cfg, 'CENTER_LINE_THROTTLE', DEFAULT_THROTTLE)
         self.throttle_lost_min = getattr(cfg, 'CENTER_LINE_THROTTLE_LOST_MIN', DEFAULT_THROTTLE_LOST_MIN)
 
         # --- Gap tolerance ---
-        self.hold_time_sec = getattr(cfg, 'CENTER_LINE_HOLD_TIME_SEC', DEFAULT_HOLD_TIME_SEC)
-        self.lost_time_sec = getattr(cfg, 'CENTER_LINE_LOST_TIME_SEC', DEFAULT_LOST_TIME_SEC)
+        hold_time_sec = getattr(cfg, 'CENTER_LINE_HOLD_TIME_SEC', DEFAULT_HOLD_TIME_SEC)
+        lost_time_sec = getattr(cfg, 'CENTER_LINE_LOST_TIME_SEC', DEFAULT_LOST_TIME_SEC)
+        self._gap = GapHoldStateMachine(hold_time_sec, lost_time_sec, self.throttle_lost_min)
+
+        # --- Background/foliage rejection: optional trapezoidal ROI mask ---
+        self.trapezoid_enabled = getattr(cfg, 'CENTER_LINE_TRAPEZOID_ENABLED', False)
+        self.roi_top_half_width_frac = getattr(
+            cfg, 'CENTER_LINE_ROI_TOP_HALF_WIDTH_FRAC', DEFAULT_ROI_TOP_HALF_WIDTH_FRAC)
+        self.roi_bottom_half_width_frac = getattr(
+            cfg, 'CENTER_LINE_ROI_BOTTOM_HALF_WIDTH_FRAC', DEFAULT_ROI_BOTTOM_HALF_WIDTH_FRAC)
+        self._trapezoid_mask = None  # built lazily -- see _get_trapezoid_mask()
 
         # --- Debug --- (unprefixed/shared: cv_control.py itself also reads
         # cfg.OVERLAY_IMAGE directly to decide what to show in the web UI)
         self.overlay_image = getattr(cfg, 'OVERLAY_IMAGE', DEFAULT_OVERLAY_IMAGE)
 
-        # --- Lane-select seam (see LaneMode) ---
-        self.lane_mode = LaneMode(lane_mode)
+        # --- Lane-select --- kept only for API symmetry with
+        # LaneFollowStrategy.set_lane_select(); this strategy has no real
+        # lane concept and always targets frame-center (or TARGET_PIXEL)
+        # regardless of the value here.
+        self.lane_mode = LaneMode.CENTER
 
         # --- Runtime state ---
-        self.state = self.TRACKING
         self.steering = 0.0
         self.throttle = 0.0
-        self.last_seen_time = time.time()
-        self.smoothed_error = 0.0
-        self.prev_smoothed_error = 0.0
 
     def set_lane_mode(self, lane_mode):
-        """Public hook for a future lane-select button/webpage toggle."""
+        """Kept for API symmetry with LaneFollowStrategy -- this strategy
+        ignores the value."""
         self.lane_mode = LaneMode(lane_mode)
 
-    # ------------------------------------------------------------------
-    # Vision
-    # ------------------------------------------------------------------
-    def _make_mask(self, roi_rgb):
-        """
-        HSV color threshold. Saturation -- not hue -- is what separates the
-        teal tape from the white boundary tape/track floor: white/gray
-        surfaces are low-saturation regardless of lighting, while the teal
-        tape is a deliberately vivid, high-saturation material. See
-        center_line_follower.md for the full explanation.
-        """
-        hsv = cv2.cvtColor(roi_rgb, cv2.COLOR_RGB2HSV)  # cam_img is RGB, not BGR
-        return cv2.inRange(hsv, self.color_low, self.color_high)
-
-    def _clean_mask(self, mask):
-        # OPEN (erode-then-dilate) removes small noise specks; CLOSE
-        # (dilate-then-erode) fills small holes, e.g. a glare streak.
-        # Order matters: OPEN first, so a stray noise speck can't fuse to
-        # the real blob before it gets a chance to be removed.
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self.morph_kernel)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, self.morph_kernel)
-        return mask
-
-    def _find_line(self, mask):
-        """
-        Returns (cx, cy, confidence) in ROI-local coordinates (cx is also
-        full-frame-x, since the ROI spans the full image width), or None if
-        nothing passed the area filter. confidence is a genuine fraction of
-        the ROI area matched, not a raw pixel count.
-        """
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        roi_area = mask.shape[0] * mask.shape[1]
-        min_area_px = self.min_area_fraction * roi_area
-
-        good = [c for c in contours if cv2.contourArea(c) >= min_area_px]
-        if not good:
-            return None
-
-        # Largest surviving blob wins -- simpler and more predictable than
-        # picking by proximity to a prior frame; gap tolerance (below) is
-        # what handles dash-to-dash continuity, not centroid selection.
-        best = max(good, key=cv2.contourArea)
-        M = cv2.moments(best)
-        if M['m00'] == 0:
-            return None
-
-        cx = M['m10'] / M['m00']
-        cy = M['m01'] / M['m00']
-        confidence = cv2.contourArea(best) / roi_area
-        return cx, cy, confidence
+    def reset(self):
+        """Called by CVPilot on every MODE transition (whether entering or
+        leaving this strategy) so stale D-term/gap-hold state never leaks
+        across a switch -- see cv_pilot.py."""
+        self._gap.reset()
+        self._pd.reset_full()
 
     # ------------------------------------------------------------------
     # Control
@@ -194,86 +166,60 @@ class CenterLineFollower:
     def _get_target_x(self, width):
         if self.target_pixel is not None:
             return float(self.target_pixel)
-        # Lane-select seam: LEFT/RIGHT branches exist for the future
-        # lane-following stage to fill in with real white-boundary-relative
-        # math. For center-line following, all three modes currently
-        # resolve to the same frame-center target.
-        if self.lane_mode == LaneMode.LEFT:
-            return width / 2.0
-        elif self.lane_mode == LaneMode.RIGHT:
-            return width / 2.0
-        else:
-            return width / 2.0
+        return width / 2.0
 
-    def _steer_towards(self, cx, width):
-        target_x = self._get_target_x(width)
-        # Normalized so Kp doesn't need retuning if resolution changes
-        # between sim and the real camera. Positive error/steering = tape
-        # (and correction) to the right.
-        error = clamp((cx - target_x) / (width / 2.0), -1.0, 1.0)
-
-        alpha = self.error_smoothing_alpha
-        self.smoothed_error = alpha * error + (1 - alpha) * self.smoothed_error
-        derivative = self.smoothed_error - self.prev_smoothed_error
-        self.prev_smoothed_error = self.smoothed_error
-
-        return clamp(self.steer_kp * self.smoothed_error + self.steer_kd * derivative, -1.0, 1.0)
-
-    def _apply_gap_tolerance(self):
-        """
-        Don't overwrite steering/throttle unless the tape is confidently
-        detected -- a brief gap holds the last command exactly (dashed tape
-        is expected, not a fault); only once a gap has run on far longer
-        than any single dash-gap plausibly should does throttle ramp down
-        and eventually stop. Steering is always just held, never reset.
-        """
-        elapsed = time.time() - self.last_seen_time
-        if elapsed <= self.hold_time_sec:
-            self.state = self.HOLD
-        elif elapsed <= self.lost_time_sec:
-            self.state = self.DEGRADED
-            t = (elapsed - self.hold_time_sec) / (self.lost_time_sec - self.hold_time_sec)
-            self.throttle = self.throttle_constant * (1.0 - t) + self.throttle_lost_min * t
-        else:
-            self.state = self.STOPPED
-            self.throttle = self.throttle_lost_min
+    def _get_trapezoid_mask(self, roi_shape, width):
+        """Built once and cached -- ROI dimensions are constant at
+        runtime, no need to rebuild the polygon every frame."""
+        if self._trapezoid_mask is None or self._trapezoid_mask.shape[:2] != roi_shape[:2]:
+            top_half_width_px = self.roi_top_half_width_frac * width
+            bottom_half_width_px = self.roi_bottom_half_width_frac * width
+            self._trapezoid_mask = build_trapezoid_mask(roi_shape, top_half_width_px, bottom_half_width_px)
+        return self._trapezoid_mask
 
     # ------------------------------------------------------------------
     # Main entry point
     # ------------------------------------------------------------------
-    def run(self, cam_img, lane_mode=None):
+    def process(self, cam_img):
         """
-        input: cam_img, an RGB numpy array; lane_mode, an optional LaneMode
-        (or its string value) -- the seam a future lane-select button will
-        drive via CV_CONTROLLER_INPUTS, unused this stage.
+        input: cam_img, an RGB numpy array (OAK-D preview stream, RGB not
+        BGR -- see hsv_mask() in cv_lane_utils.py).
         output: steering, throttle, and the (possibly annotated) image.
         """
         if cam_img is None:
             return self.steering, self.throttle, cam_img
 
-        if lane_mode is not None:
-            self.set_lane_mode(lane_mode)
-
         width = cam_img.shape[1]
-        roi = cam_img[self.roi_y_top:self.roi_y_bottom, :, :]
+        # Stage 1: crop to the region of interest -- a tall horizontal band
+        # near the bottom of the frame, full width.
+        roi = crop_roi_pixels(cam_img, self.roi_y_top, self.roi_y_bottom)
 
-        mask = self._make_mask(roi)
-        mask = self._clean_mask(mask)
-        found = self._find_line(mask)
+        # Stage 2: threshold the ROI in HSV to isolate the teal tape.
+        mask = hsv_mask(roi, self.color_low, self.color_high)
+        # Optional geometric background rejection (off by default -- see
+        # LaneFollowStrategy/lane_follower.md for why/when this helps).
+        if self.trapezoid_enabled:
+            trapezoid = self._get_trapezoid_mask(mask.shape, width)
+            mask = cv2.bitwise_and(mask, trapezoid)
+        # Stage 3: clean up small noise / small holes in the mask.
+        mask = clean_mask(mask, self.morph_kernel)
+        # Stage 4: find the tape's contour and its centroid.
+        found = find_largest_contour(mask, self.min_area_fraction)
 
         cx = cy = None
         if found is not None:
             cx, cy, _confidence = found
-            self.state = self.TRACKING
-            self.last_seen_time = time.time()
-            self.steering = self._steer_towards(cx, width)
-            self.throttle = self.throttle_constant
+            # Stage 5: steer proportionally toward the target pixel.
+            target_x = self._get_target_x(width)
+            error = normalized_error(cx, target_x, width)
+            self.steering = self._pd.steer(error)
+            self.throttle = self._gap.on_detection(self.throttle_constant)
         else:
             # Reset the derivative baseline while not tracking, so the D
             # term doesn't spike from comparing against a stale error once
             # the line is reacquired.
-            self.prev_smoothed_error = self.smoothed_error
-            self._apply_gap_tolerance()
+            self._pd.reset_derivative()
+            self.throttle = self._gap.on_miss(self.throttle_constant)
 
         cv_img = cam_img
         if self.overlay_image:
@@ -299,7 +245,7 @@ class CenterLineFollower:
                             markerType=cv2.MARKER_CROSS, markerSize=12, thickness=2)
 
         display_str = [
-            f"STATE:{self.state}",
+            f"STATE:{self._gap.state}",
             f"STEERING:{self.steering:.2f}",
             f"THROTTLE:{self.throttle:.2f}",
         ]

@@ -1,19 +1,27 @@
-# CenterLineFollower
+# LineFollowStrategy (Stage 1)
 
 A classical computer-vision line follower for DonkeyCar: no neural net, just
 OpenCV color thresholding + contour detection + a proportional steering
 controller. Built for a track where the **edges are white tape** and the
 **center is marked with intermittent (dashed) greenish-blue/teal tape** —
-this Part tracks the teal center markers at a constant throttle.
+this strategy tracks the teal center markers at a constant throttle.
 
 Code: [`center_line_follower.py`](center_line_follower.py), class
-`CenterLineFollower`.
+`LineFollowStrategy`.
 
-**What this is not (yet):** lane-following against the white boundary tape.
-This Part has a `LaneMode` (`LEFT`/`CENTER`/`RIGHT`) seam built in so a
-future stage can toggle which lane the car should track from a web UI
-button, but today all three modes behave identically — see
-[The lane-select seam](#the-lane-select-seam) at the bottom.
+**Stage 2 update:** this was originally a standalone DonkeyCar Part named
+`CenterLineFollower`. It's since been refactored into `LineFollowStrategy`
+— everything on this page still describes its behavior exactly, unchanged
+— sitting behind a new dispatcher Part, `CVPilot`
+([`cv_pilot.py`](cv_pilot.py)), which can also drive a second strategy,
+`LaneFollowStrategy` ([`lane_follower.py`](lane_follower.py), doc:
+[`lane_follower.md`](lane_follower.md)), toggled at runtime via a MODE
+button on a small local web page. See `lane_follower.md` for: why the
+refactor, what moved into the new shared
+[`cv_lane_utils.py`](cv_lane_utils.py) module, the lane-following pipeline
+itself, and how to run it. **If you only care about Stage 1's original
+line-following behavior, nothing below changes for you** — `CVPilot`
+defaults to `LINE_FOLLOW` mode, which runs this exact pipeline.
 
 ## Pipeline
 
@@ -200,18 +208,22 @@ box and every knob is still reachable without touching the Part's code.
 
 ## Running it
 
-This Part is a drop-in replacement for
-`donkeycar.parts.line_follower.LineFollower` in the existing
-`donkeycar/templates/cv_control.py` template — that template's
-`add_cv_controller()` already dynamically imports whatever module/class is
-named in config, so **no template or `manage.py` edits are needed**. In
-your `myconfig.py`:
+`LineFollowStrategy` is driven by `CVPilot`, the dispatcher Part wired via
+`CV_CONTROLLER_MODULE`/`CV_CONTROLLER_CLASS` in
+`donkeycar/templates/cv_control.py` (that template's `add_cv_controller()`
+already dynamically imports whatever module/class is named in config, so
+**no template or `manage.py` edits are needed**). In your `myconfig.py`:
 
 ```python
-CV_CONTROLLER_MODULE = "donkeycar.parts.center_line_follower"
-CV_CONTROLLER_CLASS = "CenterLineFollower"
+CV_CONTROLLER_MODULE = "donkeycar.parts.cv_pilot"
+CV_CONTROLLER_CLASS = "CVPilot"
+# CV_CONTROLLER_INPUTS can stay the single-entry default (['cam/image_array'])
+# if you only ever want line-following -- CVPilot defaults to LINE_FOLLOW
+# mode and the extra 'lane/mode'/'lane/select' inputs are optional (None
+# when absent). See lane_follower.md if you also want the MODE/LANE web
+# toggle and lane-following.
 
-# PID_P / PID_I / PID_D must stay defined even though this Part ignores
+# PID_P / PID_I / PID_D must stay defined even though this strategy ignores
 # them -- cv_control.py constructs a PID from them unconditionally before
 # the CV controller is even selected. The stock commented-out values are
 # fine as-is.
@@ -268,29 +280,34 @@ OVERLAY_IMAGE = True
 5. Drive test: watch the overlay, confirm tracking looks right at very low
    throttle, then raise it gradually.
 
-## The lane-select seam
+## Stage 1 -> Stage 2: what moved and why
 
-`CenterLineFollower` accepts a `LaneMode` (`LEFT`/`CENTER`/`RIGHT`), both as
-a constructor default and via `run(cam_img, lane_mode=...)` /
-`set_lane_mode(...)`. Today, all three modes resolve to the same
-frame-center target (`_get_target_x()` has an explicit `if/elif/else` per
-mode, but all three branches currently return the same value) — this is a
-seam for the future lane-following stage, not a working feature yet. A real
-implementation will need its own white-boundary-tape HSV mask and
-boundary-relative target math.
+The original `CenterLineFollower` Part had a `LaneMode`
+(`LEFT`/`CENTER`/`RIGHT`) seam built in, with a comment noting all three
+modes behaved identically — an explicit placeholder for a future
+lane-following stage. That stage is now built; see
+[`lane_follower.md`](lane_follower.md) for the full design. Briefly:
 
-`run()`'s `lane_mode` parameter is already wired to be a no-op today:
-`CV_CONTROLLER_INPUTS = ['cam/image_array']` (one entry) means
-`Vehicle.update_parts()` calls `run(cam_img)` and `lane_mode` takes its
-default. When lane-following is built, the plan is:
+- The vision/control building blocks this page's pipeline is made of (ROI
+  crop, HSV mask, contour centroid, the gap-hold state machine, the PD
+  steering controller) were extracted into
+  [`cv_lane_utils.py`](cv_lane_utils.py), so `LaneFollowStrategy` could
+  reuse them instead of duplicating the logic.
+- `CenterLineFollower` (the Part) became `LineFollowStrategy` (a plain
+  class implementing `process(frame) -> (steering, throttle, debug_img)`,
+  no longer a DonkeyCar Part on its own).
+- A new dispatcher Part, `CVPilot`, owns one `LineFollowStrategy` instance
+  and one `LaneFollowStrategy` instance and forwards each frame to
+  whichever is active based on a runtime MODE toggle. `CVPilot` is what's
+  now wired via `CV_CONTROLLER_CLASS` (see [Running it](#running-it)
+  above) -- `LineFollowStrategy` itself is no longer directly reachable
+  from `myconfig.py`.
+- The `LaneMode` enum moved to `cv_lane_utils.py` (both strategies need
+  it); this pipeline still accepts one via `set_lane_mode()` for API
+  symmetry with `LaneFollowStrategy.set_lane_select()`, but ignores its
+  value -- line-following has no real lane concept, it always targets
+  frame-center (or `CENTER_LINE_TARGET_PIXEL`) regardless.
 
-1. Add a small Part (shaped like `complete.py`'s existing
-   `ToggleRecording`) that owns and toggles a `'lane/mode'` memory value,
-   wired to a `web/wN` button using the same `Lambda` + `run_condition`
-   pattern already used for `TOGGLE_RECORDING_BTN`/`INC_PID_P_BTN` in
-   `cv_control.py`.
-2. Extend `CV_CONTROLLER_INPUTS = ['cam/image_array', 'lane/mode']` in
-   `myconfig.py`.
-
-No edits to `cv_control.py` or this Part's core pipeline are needed for
-that — only new config and one small new toggle Part.
+None of this changes this pipeline's actual behavior -- it's the same
+crop -> mask -> centroid -> steer -> gap-hold pipeline described above,
+verified unchanged during the refactor.

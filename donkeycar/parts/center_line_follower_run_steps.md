@@ -1,10 +1,19 @@
-# Running CenterLineFollower on the Physical Car
+# Running LineFollowStrategy (Stage 1) on the Physical Car
 
-Step-by-step guide to getting `CenterLineFollower` actually driving the
-physical car. For the pipeline design, HSV/control-law theory, and the
+Step-by-step guide to getting Stage 1's line-following actually driving
+the physical car. For the pipeline design, HSV/control-law theory, and the
 full tunable-parameter reference, see `center_line_follower.md` in this
 same directory — this file is the hands-on companion to it and is
 self-contained (every command below is given in full).
+
+**Note:** `CenterLineFollower` (the Part) was refactored into
+`LineFollowStrategy` behind a new dispatcher Part, `CVPilot` -- see
+`center_line_follower.md`'s "Stage 1 -> Stage 2" section. Everything below
+still applies exactly as written; only the `CV_CONTROLLER_MODULE`/`CLASS`
+values in step 2 changed. If you also want lane-following and the
+MODE/LANE web toggle (Stage 2), see `lane_follower.md` instead -- it
+covers what's different, and points back here for the one-time hardware
+setup (step 0) and OAK-D bring-up (step 3), which are unchanged.
 
 ## 0. One-time hardware and dependency setup
 
@@ -44,11 +53,14 @@ OAKD_RGB = True
 OAKD_DEPTH = True   # leave True -- see note below
 
 # --- CV controller selection ---
-CV_CONTROLLER_MODULE = "donkeycar.parts.center_line_follower"
-CV_CONTROLLER_CLASS = "CenterLineFollower"
+CV_CONTROLLER_MODULE = "donkeycar.parts.cv_pilot"
+CV_CONTROLLER_CLASS = "CVPilot"
+# CV_CONTROLLER_INPUTS can stay the default (['cam/image_array']) for
+# line-following only -- CVPilot defaults to LINE_FOLLOW mode. See
+# lane_follower.md if you also want the MODE/LANE web toggle.
 
-# PID_P / PID_I / PID_D must stay defined even though CenterLineFollower
-# ignores them -- cv_control.py constructs a PID from them unconditionally
+# PID_P / PID_I / PID_D must stay defined even though CVPilot's strategies
+# ignore them -- cv_control.py constructs a PID from them unconditionally
 # before the CV controller is even selected. The stock commented-out
 # values already in myconfig.py are fine as-is; just don't delete them.
 
@@ -114,7 +126,7 @@ a physical joystick configured instead of using the web UI, use
 `python manage.py drive --js` instead — joystick button mappings aren't
 covered here since they depend on your specific controller.
 
-## 5. Activate CenterLineFollower in the web UI
+## 5. Activate CVPilot (line-following mode) in the web UI
 
 1. On another device on the same network, open
    `http://<hostname-or-ip>.local:8887/drive` in a browser (use the Pi's
@@ -125,19 +137,22 @@ covered here since they depend on your specific controller.
    | Mode | Dropdown label | Steering | Throttle |
    |---|---|---|---|
    | `user` | (U)ser | you | you |
-   | `local_angle` | Auto (S)teer | **CenterLineFollower** | you |
-   | `local` | Full (A)uto | **CenterLineFollower** | **CenterLineFollower** |
+   | `local_angle` | Auto (S)teer | **CVPilot** | you |
+   | `local` | Full (A)uto | **CVPilot** | **CVPilot** |
 
-   **`CenterLineFollower`'s constant throttle only actually drives the car
-   in "Full Auto."** "Auto Steer" runs the same vision/control pipeline and
+   **CVPilot's constant throttle only actually drives the car in "Full
+   Auto."** "Auto Steer" runs the same vision/control pipeline and
    computes steering from it, but throttle stays under your manual control
    — useful as a safer first check (see step 7), but it will NOT drive
-   itself forward on its own.
+   itself forward on its own. This dropdown selects user-vs-autopilot
+   control, same as always -- it's unrelated to CVPilot's own MODE
+   (line/lane) toggle, which is a separate concept covered in
+   `lane_follower.md`.
 3. You can also use keyboard shortcuts instead of the dropdown (click the
    page first so it has focus): `u` = User, `s` = Auto Steer, `a` = Full
    Auto, `m` = cycle through modes, `r` = start/stop recording.
 4. While in Auto Steer or Full Auto, the live camera pane shows
-   `CenterLineFollower`'s debug overlay (since `OVERLAY_IMAGE = True`): a
+   `LineFollowStrategy`'s debug overlay (since `OVERLAY_IMAGE = True`): a
    blue box around the region of interest, a green tint wherever the color
    mask matched, a red crosshair on the tracked centroid, and
    `STATE`/`STEERING`/`THROTTLE` text in the corner. Use this to confirm

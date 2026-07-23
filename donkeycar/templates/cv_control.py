@@ -108,6 +108,15 @@ def drive(cfg, use_joystick=False, camera_type='single', meta=[]):
                       cfg.CV_CONTROLLER_OUTPUTS,
                       cfg.CV_CONTROLLER_CONDITION)
 
+    #
+    # Optional local web page (MODE/LANE toggle buttons + MJPEG feed) for
+    # CVPilot's line-following/lane-following switch. Added after
+    # add_cv_controller() since it needs 'cv/image_array', one of
+    # CV_CONTROLLER_OUTPUTS -- V.add() order determines per-tick execution
+    # order, so this must run after the part that produces its input.
+    #
+    add_lane_toggle_server(V, cfg)
+
     recording_control = ToggleRecording(cfg.AUTO_RECORD_ON_THROTTLE, cfg.RECORD_DURING_AI)
     V.add(recording_control, inputs=['user/mode', "recording"], outputs=["recording"])
 
@@ -244,6 +253,22 @@ def add_cv_controller(
               inputs=inputs,
               outputs=outputs,
               run_condition=run_condition)
+
+
+#
+# Lane/mode toggle web page (Flask + MJPEG) -- see
+# donkeycar/parts/lane_toggle_server.py. Off by default
+# (LANE_TOGGLE_WEB_ENABLED=False in cfg_cv_control.py) so it doesn't start
+# an extra web server for setups that only use line-following.
+#
+def add_lane_toggle_server(V, cfg):
+    if not getattr(cfg, 'LANE_TOGGLE_WEB_ENABLED', False):
+        return
+    from donkeycar.parts.lane_toggle_server import LaneToggleServer
+    V.add(LaneToggleServer(port=getattr(cfg, 'LANE_TOGGLE_WEB_PORT', 8891)),
+          inputs=['cv/image_array'],
+          outputs=['lane/mode', 'lane/select'],
+          threaded=True)
 
 
 if __name__ == '__main__':

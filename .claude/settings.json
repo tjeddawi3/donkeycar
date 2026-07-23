@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c ' *)",
+      "Bash(python3 -c \"import sys; print\\(sys.version\\)\")",
+      "Bash(python3 -c \"import cv2, numpy, donkeycar\")",
+      "Read(//home/talal/**)",
+      "Bash(find / -maxdepth 4 -iname \"*conda*\" -type d)",
+      "Bash(pip3 list *)",
+      "Bash(pip3 --version)",
+      "Bash(python3 -m venv /tmp/claude-1000/-home-talal-donkeycar/b0460f48-bf19-4bf0-bbb5-58361bc0e2a4/scratchpad/verify_venv)"
+    ]
+  }
+}

@@ -614,28 +614,59 @@ INC_PID_P_BTN = "R2"            # button to change PID 'P' constant by PID_P_DEL
 DEC_PID_P_BTN = "L2"            # button to change PID 'P' constant by -PID_P_DELTA
 
 #
-# CenterLineFollower - classical-CV follower for intermittent greenish-blue
-# center tape (white tape marks the track boundary, used by lane-following
-# later, not by this Part). See donkeycar/parts/center_line_follower.py and
-# the companion center_line_follower.md for the full pipeline write-up.
-# None of these are required here -- CenterLineFollower falls back to the
-# DEFAULT_* constants at the top of its own file if a name below isn't set.
-# To actually drive with this Part instead of the stock LineFollower, also
-# set in myconfig.py:
-#   CV_CONTROLLER_MODULE = "donkeycar.parts.center_line_follower"
-#   CV_CONTROLLER_CLASS = "CenterLineFollower"
-# NOTE: PID_P/PID_I/PID_D above must stay defined even when using
-# CenterLineFollower -- cv_control.py constructs a PID from them
-# unconditionally before the CV controller is even selected.  CenterLineFollower
-# itself ignores that PID object and implements its own steering control below.
+# CVPilot - dispatcher Part that switches between two classical-CV driving
+# strategies at runtime: LineFollowStrategy (Stage 1, unchanged -- tracks
+# the intermittent greenish-blue center tape) and LaneFollowStrategy
+# (Stage 2 -- steers down the center of the LEFT or RIGHT lane, using both
+# WHITE boundary tapes plus the greenish-blue divider). See
+# donkeycar/parts/cv_pilot.py, donkeycar/parts/center_line_follower.py,
+# donkeycar/parts/lane_follower.py, and the companion .md docs for the
+# full pipeline write-ups. None of the settings below are required --
+# every strategy falls back to its own DEFAULT_* constants if a name isn't
+# set here. To actually drive with CVPilot instead of the stock
+# LineFollower, set in myconfig.py:
+#   CV_CONTROLLER_MODULE = "donkeycar.parts.cv_pilot"
+#   CV_CONTROLLER_CLASS = "CVPilot"
+#   CV_CONTROLLER_INPUTS = ['cam/image_array', 'lane/mode', 'lane/select']
+# NOTE: PID_P/PID_I/PID_D above must stay defined even when using CVPilot
+# -- cv_control.py constructs a PID from them unconditionally before the
+# CV controller is even selected. Neither strategy uses that PID object;
+# each implements its own steering control below.
+#
+# The MODE (line/lane) and LANE (left/right) toggle state is normally
+# driven by the optional web page in donkeycar/parts/lane_toggle_server.py
+# -- see LANE_TOGGLE_WEB_* below.
+#
+# DepthAI/OAK-D preview resolution: the vision pipeline assumes cam_img
+# arrives as an RGB numpy array at IMAGE_W x IMAGE_H = 426 x 240 (set via
+# CAMERA_TYPE="OAKD", IMAGE_W=426, IMAGE_H=240, OAKD_RGB=True elsewhere in
+# myconfig.py, not repeated here) -- every pixel-based constant below
+# (e.g. CENTER_LINE_ROI_Y_TOP/BOTTOM) assumes that resolution; every
+# fraction-based constant (e.g. LANE_FOLLOW_ROI_Y_TOP_FRAC) does not and
+# is resolution-independent.
 #
 
-# CenterLineFollower - region of interest (a tall horizontal band, not a thin
-# slice, so a dash fragment is likely to intersect it even with gaps in the tape)
+# --- CVPilot dispatcher ---
+CV_PILOT_THROTTLE_LOST_MIN = 0.0        # fail-safe throttle floor if a strategy's process() raises
+CV_PILOT_MODE_TRANSITION_RAMP_SEC = 0.3 # steering blend duration across a MODE switch, avoids a snap
+
+# --- LaneToggleServer (Flask + MJPEG local web page) ---
+LANE_TOGGLE_WEB_ENABLED = False  # opt-in, like USE_FPV -- set True to start the toggle page
+LANE_TOGGLE_WEB_PORT = 8891      # doesn't collide with WEB_CONTROL_PORT (8887) or WebFpv (8890)
+
+#
+# LineFollowStrategy (Stage 1, unchanged) - classical-CV follower for
+# intermittent greenish-blue center tape. See center_line_follower.md.
+#
+
+# LineFollowStrategy - region of interest (a tall horizontal band, not a thin
+# slice, so a dash fragment is likely to intersect it even with gaps in the
+# tape). Kept pixel-based (not fraction-based like LANE_FOLLOW_ROI_* below)
+# so this already-tuned, working pipeline is untouched.
 CENTER_LINE_ROI_Y_TOP = 130      # top row (pixels from image top) of the scan band
 CENTER_LINE_ROI_Y_BOTTOM = 230   # bottom row; kept short of IMAGE_H to avoid the chassis/bumper
 
-# CenterLineFollower - HSV color threshold for the greenish-blue/teal tape
+# LineFollowStrategy - HSV color threshold for the greenish-blue/teal tape
 # (opencv HSV hue value is 0..179, saturation and value are both 0..255).
 # Saturation (the 2nd number) is what actually separates the tape from the
 # low-saturation white boundary tape/track floor -- raise it first if the
@@ -644,31 +675,31 @@ CENTER_LINE_ROI_Y_BOTTOM = 230   # bottom row; kept short of IMAGE_H to avoid th
 CENTER_LINE_COLOR_LOW = (75, 80, 40)
 CENTER_LINE_COLOR_HIGH = (105, 255, 255)
 
-# CenterLineFollower - morphological cleanup (open then close) kernel size, in px
+# LineFollowStrategy - morphological cleanup (open then close) kernel size, in px
 CENTER_LINE_MORPH_KERNEL = 5
 
-# CenterLineFollower - reject contours smaller than this fraction of the ROI area
+# LineFollowStrategy - reject contours smaller than this fraction of the ROI area
 CENTER_LINE_MIN_AREA_FRACTION = 0.005
 
-# CenterLineFollower - target horizontal pixel for the tape centroid.
+# LineFollowStrategy - target horizontal pixel for the tape centroid.
 # None means "use the geometric center of the frame" (width // 2) -- the
 # correct default for a *center*-line follower. Override only if the camera
 # isn't physically centered on the car.
 CENTER_LINE_TARGET_PIXEL = None
 
-# CenterLineFollower - steering control (proportional + optional derivative
+# LineFollowStrategy - steering control (proportional + optional derivative
 # on normalized error, roughly -1..1). Start by tuning STEER_KP alone with
 # STEER_KD at 0; see center_line_follower.md for the full tuning procedure.
 CENTER_LINE_STEER_KP = 0.8
 CENTER_LINE_STEER_KD = 0.0
 CENTER_LINE_ERROR_SMOOTHING_ALPHA = 0.5   # lower = smoother but more lag, higher = more jagged but faster
 
-# CenterLineFollower - throttle. Strictly constant while tracking; only
+# LineFollowStrategy - throttle. Strictly constant while tracking; only
 # drops during an extended tape loss (see the gap-timing group below).
 CENTER_LINE_THROTTLE = 0.2          # always re-tune per-vehicle; start low on the real car
 CENTER_LINE_THROTTLE_LOST_MIN = 0.0 # throttle floor once LOST_TIME_SEC has elapsed
 
-# CenterLineFollower - how long to tolerate the tape being undetected before
+# LineFollowStrategy - how long to tolerate the tape being undetected before
 # reacting. A brief HOLD (tape still expected, e.g. a dash gap) keeps
 # steering and throttle unchanged; past LOST_TIME_SEC the car ramps throttle
 # down to CENTER_LINE_THROTTLE_LOST_MIN and stops steering-blind. Measure
@@ -676,4 +707,139 @@ CENTER_LINE_THROTTLE_LOST_MIN = 0.0 # throttle floor once LOST_TIME_SEC has elap
 # to cross it at CENTER_LINE_THROTTLE.
 CENTER_LINE_HOLD_TIME_SEC = 0.5
 CENTER_LINE_LOST_TIME_SEC = 2.0
+
+#
+# LaneFollowStrategy (Stage 2, new) - steers down the center of the LEFT
+# or RIGHT lane using both WHITE boundary tapes plus the greenish-blue
+# divider. See lane_follower.md for the full pipeline write-up, the
+# single-visible-boundary cascade, and the background/foliage rejection
+# design (this track sits in an outdoor scene with shrubs/trees/grass
+# around it -- every *_MIN_ASPECT_RATIO/_MIN_SOLIDITY/_CONTINUITY_MAX_JUMP_PX/
+# TRAPEZOID_* constant below exists specifically to reject that clutter).
+#
+
+# LaneFollowStrategy - region of interest, as FRACTIONS of frame height
+# (not pixel rows) -- resolution-independent.
+LANE_FOLLOW_ROI_Y_TOP_FRAC = 0.55
+LANE_FOLLOW_ROI_Y_BOTTOM_FRAC = 0.90
+
+# LaneFollowStrategy - HSV threshold for the greenish-blue divider. Starts
+# equal to CENTER_LINE_COLOR_LOW/HIGH's values but is an INDEPENDENT knob
+# -- the two ROIs may see the divider at different apparent width/lighting,
+# so retuning one should not silently detune the other.
+LANE_FOLLOW_DIVIDER_COLOR_LOW = (75, 80, 40)
+LANE_FOLLOW_DIVIDER_COLOR_HIGH = (105, 255, 255)
+
+# LaneFollowStrategy - HSV threshold for the WHITE boundary tape. White is
+# low-saturation/high-value (unlike the divider's high saturation); hue is
+# left unconstrained since white has no reliable hue. THE LEAST VALIDATED
+# CONSTANT IN THIS WHOLE FEATURE -- never run against sim or real footage
+# yet. Retune first, using scripts/hsv_picker.py against real outdoor
+# footage that includes background foliage in-frame (sample the foliage
+# pixels specifically, not just the tape, and adjust bounds to exclude
+# that cluster).
+LANE_FOLLOW_WHITE_COLOR_LOW = (0, 0, 180)
+LANE_FOLLOW_WHITE_COLOR_HIGH = (179, 60, 255)
+
+# LaneFollowStrategy - morphological cleanup kernel sizes, in px. Sized
+# with foliage rejection in mind too: a cluster of many small leaf-blobs is
+# disproportionately destroyed by OPEN relative to one continuous tape
+# stripe (erosion removes anything narrower than the kernel radius).
+LANE_FOLLOW_WHITE_MORPH_KERNEL = 5
+LANE_FOLLOW_DIVIDER_MORPH_KERNEL = 5
+
+# LaneFollowStrategy - reject contours smaller than this fraction of the ROI area
+LANE_FOLLOW_MIN_AREA_FRACTION = 0.005
+
+# LaneFollowStrategy - background/foliage rejection: shape filtering.
+# Foliage clumps are compact and irregular; tape is elongated and smooth.
+# aspect ratio = long/short side of the minimum-area bounding rectangle;
+# solidity = contour area / convex-hull area.
+LANE_FOLLOW_WHITE_MIN_ASPECT_RATIO = 2.0
+LANE_FOLLOW_DIVIDER_MIN_ASPECT_RATIO = 2.0
+LANE_FOLLOW_WHITE_MIN_SOLIDITY = 0.7
+LANE_FOLLOW_DIVIDER_MIN_SOLIDITY = 0.7
+
+# LaneFollowStrategy - background/foliage rejection: frame-to-frame
+# continuity. Max plausible per-frame movement (px) for a genuinely-
+# tracked feature -- a stray background blob that passes color/shape/
+# geometry filters would still typically land far from the last known
+# position of the real feature.
+LANE_FOLLOW_CONTINUITY_MAX_JUMP_PX = 40
+LANE_FOLLOW_DIVIDER_CONTINUITY_MAX_JUMP_PX = 40
+
+# LaneFollowStrategy - a single boundary split into two blobs (shadow/
+# glare) is merged into one before left/right role assignment if the two
+# candidates are closer together (in px) than this fraction of the current
+# learned half-lane-width.
+LANE_FOLLOW_MIN_SEPARATION_FRACTION_OF_HALF_WIDTH = 0.3
+
+# LaneFollowStrategy - background/foliage rejection: trapezoidal ROI mask
+# (narrow at the top/far row, wide at the bottom/near row -- matches the
+# perspective of the actual track surface, geometrically excluding
+# background clutter to the sides at every row). Half-widths as fractions
+# of frame width. Sized generously (with margin for lateral drift/curves),
+# not hugging the lane tightly. FIRST-PASS NUMBERS -- validate against
+# real footage.
+LANE_FOLLOW_TRAPEZOID_ENABLED = True
+LANE_FOLLOW_ROI_TOP_HALF_WIDTH_FRAC = 0.25
+LANE_FOLLOW_ROI_BOTTOM_HALF_WIDTH_FRAC = 0.45
+
+# LineFollowStrategy - the same trapezoid utility is available to it too
+# (see center_line_follower.py); off by default to preserve its
+# already-validated behavior exactly. Enable only if foliage/glare proves
+# to be a problem for the (narrower, closer-to-camera) line-following ROI.
+CENTER_LINE_TRAPEZOID_ENABLED = False
+CENTER_LINE_ROI_TOP_HALF_WIDTH_FRAC = 0.35
+CENTER_LINE_ROI_BOTTOM_HALF_WIDTH_FRAC = 0.5
+
+# LaneFollowStrategy - optional LAB-space secondary gate for the divider
+# mask. An escape hatch if HSV + shape + geometry alone don't separate the
+# tape from foliage well enough in the field -- off by default. L
+# (lightness) is left unconstrained; only a*/b* (chrominance) are
+# thresholded, since outdoor lighting variation mostly affects L.
+LANE_FOLLOW_USE_LAB_GATE = False
+LANE_FOLLOW_DIVIDER_LAB_A_LOW = 0
+LANE_FOLLOW_DIVIDER_LAB_A_HIGH = 255
+LANE_FOLLOW_DIVIDER_LAB_B_LOW = 0
+LANE_FOLLOW_DIVIDER_LAB_B_HIGH = 255
+
+# LaneFollowStrategy - half-lane-width estimator (EMA), seeded by a hand
+# measurement. SEED HAS NO SAFE UNIVERSAL DEFAULT -- measure half the lane
+# width in pixels on a straight section of YOUR track at the ROI's
+# vertical position (e.g. pause on a captured frame and count pixels
+# between the divider and one boundary) and set it here; the value below
+# is only a placeholder so the strategy doesn't crash unconfigured.
+LANE_FOLLOW_HALF_WIDTH_SEED = 60             # px -- CERTAINLY WRONG for your track, measure by hand
+LANE_FOLLOW_HALF_WIDTH_EMA_ALPHA = 0.08      # low on purpose -- lane width is a near-constant physical property
+LANE_FOLLOW_HALF_WIDTH_CLAMP_BAND = 0.4      # +/-40% around the seed; one bad frame can't yank the estimate far
+LANE_FOLLOW_EMA_UPDATE_STEER_THRESHOLD = 0.15  # only learn while driving near-straight (curves foreshorten width)
+
+# LaneFollowStrategy - steering control. Separate gains from
+# CENTER_LINE_STEER_* -- target_x here is a derived/noisier quantity
+# (composed from up to two detections plus an estimate), so start gentler.
+LANE_FOLLOW_STEER_KP = 0.5
+LANE_FOLLOW_STEER_KD = 0.0
+LANE_FOLLOW_ERROR_SMOOTHING_ALPHA = 0.4
+
+# LaneFollowStrategy - throttle. Same shape as CENTER_LINE_THROTTLE*, an
+# independent knob.
+LANE_FOLLOW_THROTTLE = 0.2          # always re-tune per-vehicle; start low on the real car
+LANE_FOLLOW_THROTTLE_LOST_MIN = 0.0
+
+# LaneFollowStrategy - how long to tolerate NEITHER the divider NOR the
+# active lane's own boundary being detected before reacting (the "Lost"
+# tier of the single-visible-boundary cascade -- see lane_follower.md).
+# Independent from CENTER_LINE_HOLD/LOST_TIME_SEC: a gap here (glare/
+# shadow/wear on a continuous boundary) is a different physical event than
+# a deliberately dashed center tape.
+LANE_FOLLOW_HOLD_TIME_SEC = 0.5
+LANE_FOLLOW_LOST_TIME_SEC = 2.0
+
+# LaneFollowStrategy - debug: show raw + filtered mask strips (divider and
+# white, before/after background-rejection filtering) under the main
+# camera view in the overlay image. Turn on when re-tuning HSV bounds or
+# the shape/geometry filters on the real track; leave off for normal
+# driving (it makes the overlay image taller).
+LANE_FOLLOW_DEBUG_MASKS = False
 
