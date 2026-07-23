@@ -47,7 +47,7 @@ logger = logging.getLogger(__name__)
 # value below otherwise, so it runs out of the box with zero config changes.
 # See donkeycar/templates/cfg_cv_control.py for the commented reference
 # block and center_line_follower.md for what each one does and how to tune
-# it moving from DonkeySim to the real car.
+# it for your specific track/vehicle.
 # ---------------------------------------------------------------------------
 
 # Region of interest: a tall horizontal band (not a thin slice), so a dash

@@ -21,7 +21,9 @@ refactor, what moved into the new shared
 [`cv_lane_utils.py`](cv_lane_utils.py) module, the lane-following pipeline
 itself, and how to run it. **If you only care about Stage 1's original
 line-following behavior, nothing below changes for you** — `CVPilot`
-defaults to `LINE_FOLLOW` mode, which runs this exact pipeline.
+defaults to `LINE_FOLLOW` mode, which runs this exact pipeline. For a
+consolidated step-by-step checklist covering both stages together, see
+[`running_line_and_lane_following.md`](running_line_and_lane_following.md).
 
 ## Pipeline
 
@@ -127,8 +129,8 @@ horizontal offset between the tape centroid and the target pixel (roughly
 
 ### Tuning procedure
 
-1. Start with `CENTER_LINE_STEER_KD = 0.0`, `CENTER_LINE_STEER_KP = 0.8`.
-   Tune in DonkeySim first if possible (see caveat below).
+1. Start with `CENTER_LINE_STEER_KD = 0.0`, `CENTER_LINE_STEER_KP = 0.8`,
+   at low throttle on the real car.
 2. Car drifts off-track on curves, or reacts sluggishly → raise `Kp` in
    steps of about `0.15`-`0.2`.
 3. Car visibly zig-zags/oscillates even on straights → lower `Kp`.
@@ -139,9 +141,9 @@ horizontal offset between the tape centroid and the target pixel (roughly
    steering — especially right around gap boundaries — usually means `Kd`
    is too high (or the mask is noisy; try lowering
    `CENTER_LINE_ERROR_SMOOTHING_ALPHA` instead).
-6. Re-tune `Kp`/`Kd` again on the physical car starting from your sim-tuned
-   values, not from scratch — real servo response and tire grip differ from
-   sim physics, so some retuning is expected, not a sign of a bug.
+6. Re-tune after any change to throttle, camera mount, or lighting —
+   `Kp`/`Kd` are coupled to real servo response and tire grip, so expect to
+   revisit them, not treat one session's values as permanent.
 
 Note: the PID increment/decrement buttons already wired up in
 `cv_control.py` (`INC_PID_P_BTN` etc.) tune the *stock* `LineFollower`'s
@@ -194,16 +196,16 @@ stock `LineFollower` block). None are required — the Part reads
 `getattr(cfg, 'CENTER_LINE_<NAME>', DEFAULT_<NAME>)`, so it runs out of the
 box and every knob is still reachable without touching the Part's code.
 
-| Group | Parameters | Sim -> real notes |
+| Group | Parameters | Retuning notes |
 |---|---|---|
-| ROI | `ROI_Y_TOP`, `ROI_Y_BOTTOM` | Needs retuning — camera mount height/angle differs |
-| Color | `COLOR_LOW`, `COLOR_HIGH` | **Retune first.** Lighting and the exact tape tint will differ the most between sim and the real camera |
-| Morphology | `MORPH_KERNEL` | Usually transfers; raise it if the real camera's mask looks grainier |
+| ROI | `ROI_Y_TOP`, `ROI_Y_BOTTOM` | Depends on camera mount height/angle |
+| Color | `COLOR_LOW`, `COLOR_HIGH` | **Retune first**, against real captured footage — lighting and the exact tape tint are the most track/vehicle-specific values here |
+| Morphology | `MORPH_KERNEL` | Raise it if the camera's mask looks grainier than expected |
 | Contour | `MIN_AREA_FRACTION` | Only minor retuning, mostly if ROI size changes |
-| Target | `TARGET_PIXEL` | Transfers as `None` (frame center); override only for an off-center camera mount |
-| Steering | `STEER_KP`, `STEER_KD`, `ERROR_SMOOTHING_ALPHA` | `Kp`/`Kd` need retuning (servo response and grip differ); `ALPHA` usually transfers |
-| Throttle | `THROTTLE`, `THROTTLE_LOST_MIN` | `THROTTLE` always needs per-vehicle retuning; start much lower on the real car than in sim |
-| Gap timing | `HOLD_TIME_SEC`, `LOST_TIME_SEC` | Concept transfers if dash spacing is similar; values are coupled to `THROTTLE`, retune together |
+| Target | `TARGET_PIXEL` | `None` (frame center) is correct unless the camera is physically off-center |
+| Steering | `STEER_KP`, `STEER_KD`, `ERROR_SMOOTHING_ALPHA` | `Kp`/`Kd` depend on servo response and tire grip, retune on the car |
+| Throttle | `THROTTLE`, `THROTTLE_LOST_MIN` | `THROTTLE` always needs per-vehicle retuning; start low |
+| Gap timing | `HOLD_TIME_SEC`, `LOST_TIME_SEC` | Depends on dash spacing on your specific track; values are coupled to `THROTTLE`, retune together |
 | Debug | `OVERLAY_IMAGE` (unprefixed, shared with `LineFollower`) | Draws the ROI box, mask overlay (green tint), centroid crosshair, and current state onto the output image — view it live via the web UI's pilot-image pane while tuning |
 
 ## Running it
@@ -235,20 +237,6 @@ CENTER_LINE_THROTTLE = 0.2
 OVERLAY_IMAGE = True
 ```
 
-### In DonkeySim
-
-1. Set `DONKEY_GYM = True` (and the gym env fields) in `myconfig.py` as
-   usual.
-2. `python manage.py drive`, open the web UI, switch to autopilot mode.
-3. **Caveat:** no stock DonkeySim track is confirmed to have this track's
-   specific white-boundary / teal-dashed-center visual design. If the
-   track you have doesn't, you can still validate the wiring, control law,
-   and gap-timing logic against whatever line color it does have (point
-   `CENTER_LINE_COLOR_LOW`/`HIGH` at that color temporarily) — just don't
-   treat those HSV numbers as valid for the real track. Watch the
-   pilot-image pane (`OVERLAY_IMAGE = True`) and adjust thresholds until
-   the green mask overlay cleanly covers the line and nothing else.
-
 ### On the physical car (OAK-D)
 
 1. In `myconfig.py`:
@@ -273,10 +261,10 @@ OVERLAY_IMAGE = True
    `cam/image_array` genuinely RGB like every other camera in this
    codebase, but this is new, unverified-on-hardware code.
 3. Re-tune `CENTER_LINE_COLOR_LOW`/`HIGH` with `scripts/hsv_picker.py`
-   against a captured real frame (see the tuning section above) — real
-   lighting and tape will differ from sim.
-4. Set `CENTER_LINE_THROTTLE` much lower than your sim value for the first
-   test.
+   against a captured real frame (see the tuning section above) — the
+   starter values are illustrative only, not tuned for your actual
+   lighting/tape.
+4. Set `CENTER_LINE_THROTTLE` conservatively low for the first test.
 5. Drive test: watch the overlay, confirm tracking looks right at very low
    throttle, then raise it gradually.
 

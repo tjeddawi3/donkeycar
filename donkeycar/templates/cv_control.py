@@ -264,6 +264,28 @@ def add_cv_controller(
 def add_lane_toggle_server(V, cfg):
     if not getattr(cfg, 'LANE_TOGGLE_WEB_ENABLED', False):
         return
+    # This is a common way to end up with a toggle page that LOOKS like
+    # it's working (POSTs succeed, /api/state updates) but has NO effect
+    # on the car at all: only CVPilot understands lane/mode and
+    # lane/select, and only if they're in its declared inputs list. Warn
+    # loudly at startup instead of leaving the user to debug "why doesn't
+    # the button do anything."
+    if getattr(cfg, 'CV_CONTROLLER_CLASS', None) != 'CVPilot':
+        logger.warning(
+            "LANE_TOGGLE_WEB_ENABLED is True but CV_CONTROLLER_CLASS is "
+            "%r, not 'CVPilot' -- the toggle page's MODE/LANE buttons will "
+            "have no effect since only CVPilot reads them. Set "
+            "CV_CONTROLLER_MODULE = 'donkeycar.parts.cv_pilot' and "
+            "CV_CONTROLLER_CLASS = 'CVPilot' in myconfig.py.",
+            getattr(cfg, 'CV_CONTROLLER_CLASS', None))
+    cv_inputs = getattr(cfg, 'CV_CONTROLLER_INPUTS', ['cam/image_array'])
+    if 'lane/mode' not in cv_inputs or 'lane/select' not in cv_inputs:
+        logger.warning(
+            "LANE_TOGGLE_WEB_ENABLED is True but CV_CONTROLLER_INPUTS "
+            "(%s) doesn't include 'lane/mode' and 'lane/select' -- the "
+            "toggle page's buttons will update but CVPilot will never see "
+            "them. Set CV_CONTROLLER_INPUTS = ['cam/image_array', "
+            "'lane/mode', 'lane/select'] in myconfig.py.", cv_inputs)
     from donkeycar.parts.lane_toggle_server import LaneToggleServer
     V.add(LaneToggleServer(port=getattr(cfg, 'LANE_TOGGLE_WEB_PORT', 8891)),
           inputs=['cv/image_array'],

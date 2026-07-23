@@ -76,7 +76,7 @@ logger = logging.getLogger(__name__)
 # Tunable defaults. Every value here can be overridden by setting the same
 # LANE_FOLLOW_<NAME> constant in myconfig.py -- see cfg_cv_control.py for
 # the commented reference block and lane_follower.md for what each one
-# does and how to tune it moving from DonkeySim to the real car.
+# does and how to tune it for your specific track/vehicle.
 # ---------------------------------------------------------------------------
 
 # Region of interest, as FRACTIONS of frame height (not pixel rows).
@@ -86,7 +86,7 @@ DEFAULT_ROI_Y_BOTTOM_FRAC = 0.90
 # White boundary HSV threshold. White tape is low-saturation/high-value
 # (unlike the divider's high saturation); hue is left unconstrained since
 # white has no reliable hue. THE LEAST VALIDATED CONSTANT IN THIS FILE --
-# never run against sim or real footage yet, retune first.
+# never run against real footage yet, retune first.
 DEFAULT_WHITE_COLOR_LOW = (0, 0, 180)
 DEFAULT_WHITE_COLOR_HIGH = (179, 60, 255)
 

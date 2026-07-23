@@ -13,7 +13,9 @@ still applies exactly as written; only the `CV_CONTROLLER_MODULE`/`CLASS`
 values in step 2 changed. If you also want lane-following and the
 MODE/LANE web toggle (Stage 2), see `lane_follower.md` instead -- it
 covers what's different, and points back here for the one-time hardware
-setup (step 0) and OAK-D bring-up (step 3), which are unchanged.
+setup (step 0) and OAK-D bring-up (step 3), which are unchanged. For a
+single checklist covering both stages together, see
+`running_line_and_lane_following.md`.
 
 ## 0. One-time hardware and dependency setup
 

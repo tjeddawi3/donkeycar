@@ -71,8 +71,8 @@ frame (RGB, 426x240 from the OAK-D)
 Unlike `LineFollowStrategy`'s ROI (kept pixel-based, unchanged from Stage
 1), this ROI is specified as fractions of frame height
 (`LANE_FOLLOW_ROI_Y_TOP_FRAC`/`_BOTTOM_FRAC`, default `0.55`/`0.90`) —
-resolution-independent, so the same config works whether the frame comes
-from DonkeySim or the OAK-D at a different preview size.
+resolution-independent, so the same config keeps working if the OAK-D
+preview size ever changes.
 
 ### Two masks, not one
 
@@ -85,10 +85,9 @@ different apparent width/lighting) and the white boundary tape
 white is low-saturation/high-value, unlike the divider's high saturation,
 so hue is left unconstrained). **The white thresholds are the least
 validated constant in this entire feature** — they've never been run
-against sim or real footage; retune them first using
-`scripts/hsv_picker.py`, and specifically sample background foliage
-pixels (not just the tape) so you can see what to exclude, not just what
-to include.
+against real footage; retune them first using `scripts/hsv_picker.py`,
+and specifically sample background foliage pixels (not just the tape) so
+you can see what to exclude, not just what to include.
 
 ### Classifying white contours: own boundary vs. far boundary
 
@@ -137,7 +136,7 @@ target is computed as a priority cascade, not a single fallback:
 
 **The half-lane-width estimate (`half_width_ema`)** is an exponential
 moving average, seeded by `LANE_FOLLOW_HALF_WIDTH_SEED` (a value you must
-hand-measure on your track — see [Sim-to-real tunables](#sim-to-real-tunables)).
+hand-measure on your track — see [Parameters most likely to need retuning](#parameters-most-likely-to-need-retuning)).
 It only updates on Best-tier frames, and *only* while driving close to
 straight (`abs(last_steering) < LANE_FOLLOW_EMA_UPDATE_STEER_THRESHOLD`,
 default `0.15`) — updating during a curve would bias the estimate low,
@@ -300,31 +299,11 @@ every second so a second open tab stays in sync).
 
 ## (c) Running it
 
-### In DonkeySim
-
-1. Set `DONKEY_GYM = True` (and the gym env fields) as usual, plus:
-   ```python
-   CV_CONTROLLER_MODULE = "donkeycar.parts.cv_pilot"
-   CV_CONTROLLER_CLASS = "CVPilot"
-   CV_CONTROLLER_INPUTS = ['cam/image_array', 'lane/mode', 'lane/select']
-   LANE_TOGGLE_WEB_ENABLED = True
-   LANE_TOGGLE_WEB_PORT = 8891   # default; change only if it collides with something else on your machine
-   ```
-2. `python manage.py drive`, open the web UI (`http://localhost:8887/drive`
-   or your gym host's equivalent), switch to autopilot mode.
-3. Open `http://localhost:8891/` in another tab (or another device on the
-   same network, using the host's address instead of `localhost`) — this
-   is the MODE/LANE toggle page. It defaults to `LINE FOLLOWING`; click
-   `LANE FOLLOWING` to switch, then `LEFT LANE`/`RIGHT LANE` to pick a
-   lane.
-4. **Caveat, same as Stage 1's but sharper here:** no stock DonkeySim track
-   is confirmed to have this track's white-boundary/teal-divider visual
-   design, and **white-boundary detection in particular has never been
-   validated in sim at all** (unlike the divider detection, inherited from
-   already-working Stage 1 code). Confirm your sim track actually renders
-   something white-tape-like the mask can pick up before trusting any
-   lane-following results from it — if it doesn't, this is a blocking
-   prerequisite (a custom track/scene), not a tuning task.
+For a consolidated step-by-step checklist covering Stage 1 and Stage 2
+together (hardware setup, `myconfig.py` for both, smoke test, first-drive
+sequence), see
+[`running_line_and_lane_following.md`](running_line_and_lane_following.md).
+The summary below covers the same ground scoped to Stage 2 specifically.
 
 ### On the physical car (OAK-D)
 
@@ -332,14 +311,26 @@ Follow `center_line_follower_run_steps.md` steps 0-4 unchanged (hardware
 setup, udev rule, `depthai` install, project creation, OAK-D smoke test,
 starting `manage.py drive`) — none of that changed for Stage 2. Then:
 
-1. In `myconfig.py`, same as the sim config above
-   (`CV_CONTROLLER_MODULE`/`CLASS`/`INPUTS`, `LANE_TOGGLE_WEB_ENABLED`).
+1. In `myconfig.py`:
+   ```python
+   CV_CONTROLLER_MODULE = "donkeycar.parts.cv_pilot"
+   CV_CONTROLLER_CLASS = "CVPilot"
+   CV_CONTROLLER_INPUTS = ['cam/image_array', 'lane/mode', 'lane/select']
+   LANE_TOGGLE_WEB_ENABLED = True
+   LANE_TOGGLE_WEB_PORT = 8891   # default; change only if it collides with something else on your machine
+   ```
 2. Open `http://<hostname-or-ip>.local:8891/` on another device on the
    same network (same network reachability requirements as the main web
-   UI on port 8887).
+   UI on port 8887) — this is the MODE/LANE toggle page. It defaults to
+   `LINE FOLLOWING`; click `LANE FOLLOWING` to switch, then
+   `LEFT LANE`/`RIGHT LANE` to pick a lane.
 3. Re-tune `LANE_FOLLOW_WHITE_COLOR_LOW/HIGH` and `LANE_FOLLOW_HALF_WIDTH_SEED`
    against real footage before trusting lane-following on the real track —
-   see [Sim-to-real tunables](#sim-to-real-tunables) below.
+   see [Parameters most likely to need retuning](#parameters-most-likely-to-need-retuning)
+   below. **White-boundary detection in particular has never been
+   validated against real footage at all** (unlike the divider detection,
+   inherited from already-working Stage 1 code) — treat it as unverified
+   until you've confirmed it against your own captured frames.
 4. Recommended first-drive sequence, mirroring Stage 1's: start in
    `LINE FOLLOWING` mode at low throttle to confirm the base pipeline
    still works on this car/mount, then switch to `LANE FOLLOWING` at the
@@ -347,20 +338,20 @@ starting `manage.py drive`) — none of that changed for Stage 2. Then:
    (`OVERLAY_IMAGE = True`, and `LANE_FOLLOW_DEBUG_MASKS = True` while
    actively re-tuning) before raising throttle.
 
-## (d) Sim-to-real tunables
+## (d) Parameters most likely to need retuning
 
-Ranked by how much they're expected to need retuning when moving from
-DonkeySim to the physical car:
+Ranked by how much they're expected to need retuning for your specific
+track/vehicle before trusting lane-following on the real car:
 
 | Parameter | Why it's sensitive |
 |---|---|
-| `LANE_FOLLOW_WHITE_COLOR_LOW/HIGH` | **Most sensitive of all.** Never validated against either sim or real footage — this is genuinely new detection, unlike the divider thresholds (inherited working code). Retune first, with `scripts/hsv_picker.py` against real outdoor footage, specifically sampling background foliage too. |
+| `LANE_FOLLOW_WHITE_COLOR_LOW/HIGH` | **Most sensitive of all.** Never validated against real footage — this is genuinely new detection, unlike the divider thresholds (inherited working code). Retune first, with `scripts/hsv_picker.py` against real outdoor footage, specifically sampling background foliage too. |
 | `LANE_FOLLOW_HALF_WIDTH_SEED` | A physical hand-measurement of half the lane width in pixels, specific to your track's tape spacing and camera mount. No safe universal default — the shipped placeholder (`60`) is expected to be wrong for your track. |
-| `LANE_FOLLOW_ROI_TOP_HALF_WIDTH_FRAC`/`_BOTTOM_HALF_WIDTH_FRAC` | The trapezoid geometry depends on camera mount height/angle/FOV, which differs between sim and the real OAK-D. |
-| `LANE_FOLLOW_DIVIDER_COLOR_LOW/HIGH` | Starts equal to `CENTER_LINE_COLOR_LOW/HIGH` (already sim/real-validated from Stage 1), but is an independent knob since the lane-following ROI may see the divider under different lighting/apparent width. |
-| `LANE_FOLLOW_WHITE_MIN_ASPECT_RATIO/_MIN_SOLIDITY`, `*_MORPH_KERNEL` | Real foliage's exact shape/texture (vs. whatever sim renders as background, if anything) determines how tight these need to be. |
-| `LANE_FOLLOW_STEER_KP/KD` | Servo response and tire grip differ between sim physics and the real car, same as Stage 1's `CENTER_LINE_STEER_KP/KD`. |
-| `LANE_FOLLOW_THROTTLE` | Always retune per-vehicle; start much lower on the real car than in sim. |
+| `LANE_FOLLOW_ROI_TOP_HALF_WIDTH_FRAC`/`_BOTTOM_HALF_WIDTH_FRAC` | The trapezoid geometry depends on your camera's mount height/angle/FOV. |
+| `LANE_FOLLOW_DIVIDER_COLOR_LOW/HIGH` | Starts equal to `CENTER_LINE_COLOR_LOW/HIGH` (already validated from Stage 1), but is an independent knob since the lane-following ROI may see the divider under different lighting/apparent width. |
+| `LANE_FOLLOW_WHITE_MIN_ASPECT_RATIO/_MIN_SOLIDITY`, `*_MORPH_KERNEL` | Depends on your actual background foliage's shape/texture, which only real footage will reveal. |
+| `LANE_FOLLOW_STEER_KP/KD` | Depends on your servo response and tire grip, same as Stage 1's `CENTER_LINE_STEER_KP/KD`. |
+| `LANE_FOLLOW_THROTTLE` | Always retune per-vehicle; start low. |
 
 ## Tunable parameters
 
@@ -369,8 +360,9 @@ Every constant has a `DEFAULT_*` at the top of `lane_follower.py`
 web server ones), and can be overridden by the same-named constant in
 `myconfig.py` — a commented reference copy of all of them lives in
 `donkeycar/templates/cfg_cv_control.py`, right after Stage 1's
-`CENTER_LINE_*` block. See the [Sim-to-real tunables](#sim-to-real-tunables)
-table above for which ones matter most when moving off sim; see
+`CENTER_LINE_*` block. See the
+[Parameters most likely to need retuning](#parameters-most-likely-to-need-retuning)
+table above for which ones matter most for your specific track; see
 [Background/foliage rejection](#backgroundfoliage-rejection) for the
 `*_MIN_ASPECT_RATIO`/`_MIN_SOLIDITY`/`_CONTINUITY_MAX_JUMP_PX`/
 `TRAPEZOID_*` group specifically.

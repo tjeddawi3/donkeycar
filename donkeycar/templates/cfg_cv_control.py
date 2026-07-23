@@ -670,8 +670,8 @@ CENTER_LINE_ROI_Y_BOTTOM = 230   # bottom row; kept short of IMAGE_H to avoid th
 # (opencv HSV hue value is 0..179, saturation and value are both 0..255).
 # Saturation (the 2nd number) is what actually separates the tape from the
 # low-saturation white boundary tape/track floor -- raise it first if the
-# mask is picking up white. Retune both of these before anything else when
-# moving from sim to the real camera.
+# mask is picking up white. Retune both of these against real captured
+# footage before anything else.
 CENTER_LINE_COLOR_LOW = (75, 80, 40)
 CENTER_LINE_COLOR_HIGH = (105, 255, 255)
 
@@ -733,8 +733,8 @@ LANE_FOLLOW_DIVIDER_COLOR_HIGH = (105, 255, 255)
 # LaneFollowStrategy - HSV threshold for the WHITE boundary tape. White is
 # low-saturation/high-value (unlike the divider's high saturation); hue is
 # left unconstrained since white has no reliable hue. THE LEAST VALIDATED
-# CONSTANT IN THIS WHOLE FEATURE -- never run against sim or real footage
-# yet. Retune first, using scripts/hsv_picker.py against real outdoor
+# CONSTANT IN THIS WHOLE FEATURE -- never run against real footage yet.
+# Retune first, using scripts/hsv_picker.py against real outdoor
 # footage that includes background foliage in-frame (sample the foliage
 # pixels specifically, not just the tape, and adjust bounds to exclude
 # that cluster).

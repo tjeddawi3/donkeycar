@@ -41,8 +41,8 @@ def crop_roi_fraction(frame_rgb, y_top_frac, y_bottom_frac):
     """
     Crop to a horizontal band specified as fractions of frame height (e.g.
     0.55 -> 0.90), full width. Fractions are resolution-independent, so the
-    same config works whether the frame is DonkeySim's size or the OAK-D's
-    426x240. Returns (roi, y_top_px) -- callers need y_top_px to map
+    same config keeps working if the OAK-D preview resolution ever
+    changes. Returns (roi, y_top_px) -- callers need y_top_px to map
     ROI-local y back to full-frame y (e.g. for overlay drawing), the same
     way LineFollowStrategy already tracks self.roi_y_top.
     """
