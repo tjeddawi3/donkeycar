@@ -135,9 +135,11 @@ class OakD(object):
     def setup_rgb_camera(self, width, height):
         cam_rgb = self.pipeline.create(depthai.node.ColorCamera)
 
-        res = depthai.ColorCameraProperties.SensorResolution.THE_1080_P
+        res = depthai.ColorCameraProperties.SensorResolution.THE_13_MP
+
 
         cam_rgb.setResolution(res)
+        cam_rgb.setIspScale(1, 6)  # ~4208x3120 -> ~701x520, full FOV   
         # Set preview size to match model input
         cam_rgb.setPreviewSize(self.image_w, self.image_h)
         cam_rgb.setInterleaved(False)
@@ -145,7 +147,7 @@ class OakD(object):
         xout_rgb = self.pipeline.create(depthai.node.XLinkOut)
         xout_rgb.setStreamName("rgb")
 
-        cam_rgb.video.link(xout_rgb.input)
+        cam_rgb.isp.link(xout_rgb.input)
 
     def get_mono_camera(self, pipeline: Pipeline, is_left: bool):
         # Configure mono camera
@@ -200,7 +202,8 @@ class OakD(object):
 
             depth_frame = self.get_frame(self.depth_queue)
             rgb_frame = self.get_frame(self.rgb_queue)
-
+            if rgb_frame.shape[1] != self.width or rgb_frame.shape[0] != self.height:
+                rgb_frame = cv2.resize(rgb_frame, (self.width, self.height), interpolation=cv2.INTER_NEAREST)
             self.depth_image = depth_frame
             self.color_image = rgb_frame
 
